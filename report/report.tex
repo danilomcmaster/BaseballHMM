@@ -11,16 +11,17 @@
 \usepackage{hyperref} %makes cross references into hyperlinks. 
 \usepackage{caption}
 \usepackage{subcaption} %Allows subfigures
- 
+\graphicspath{{../figures/}{figures/}} % figures live in ../figures (or figures/ next to report.tex)
+
 
 %%% WARNING: Do NOT change the page size, fonts, or margins!  Penalties will apply.
 %%% WARNING: Do NOT change the page size, fonts, or margins!  Penalties will apply.
 
-\title{My Project}
-\author{Author names}
+\title{Modeling A Pitcher's Hidden Form Within A Game}
+\author{Jace Franco, Danilo McMaster, Alicia Rainey}
 
 % Change the date to match the date you actually wrote this paper
-\date{12 April 2025} % or use \today
+\date{1 December 2026} % or use \today
 
 
 
@@ -31,55 +32,314 @@
 \maketitle % this actually makes the title
 
 \begin{abstract}
-Place abstract here. The abstract summarizes in one paragraph the main question, results, and conclusions drawn from your investigation.  
+
+
+Baseball is considered one of the most analytical sports, characterized by discrete states and hundreds of games played per season. A critical decision managers face is determining when to substitute a pitcher in a game. In this project, we show that there is a latent state that underlies pitching performance using the MLB Statcast dataset. We first model fatigue as a discrete series of states using a Hidden Markov Model (HMM). Then, we model fatigue as continuously accumulating using a Kalman Filter. Every HMM with more than two states outperforms the baseline regression of pitch count on state predictions according to the change in log-likelihood metric. When comparing the best-performing HMM, which had six components, to the Kalman Filter, the continuous model of fatigue significantly outperforms the discrete approach, achieving a change in log-likelihood of 3.91 on the 2025 test season compared to 1.40.
 \end{abstract}
 
 %% First Section
 \section{Problem Statement and Motivation}
 
-Give a clear statement of the problems or questions the project addresses, their context, and a compelling motivation for why they are worth studying.   The problems or questions your project addresses should be original, meaningful, and reflect a deep understanding of the subject and its subtleties.  
+Deciding when to remove a starting pitcher is one of the most common decisions
+in baseball, and it is usually made with simple counts: pitches thrown and times
+through the batting order. Recent work finds that pitchers
+decline gradually over a game rather than at fixed cutoffs \cite{brill2023ttop}.
+That raises the question we study: what is changing about the pitcher, pitch by
+pitch, and can it be tracked while the game is going on? The answer matters for strategy as well as for health.
 
+Earlier studies describe fatigue through averages, comparing pitch
+characteristics across innings or relating recent
+workload to velocity \cite{burris2018gas}. They do not treat a pitcher's
+condition as a hidden quantity that evolves during a start. We did
+not find a study that compares a discrete-state and a continuous-state model on
+the same pitches.
 
-Make a clear case for why your question is interesting, well thought out, precisely formulated, and answerable, at least in principle, with adequate data and the techniques of machine learning.
-Also briefly review, with proper citations \cite{Vandermeersch}, what is already known about the research questions and what techniques others have used to study these questions. Explain the scope
-of the project and how it fits into existing research. 
+We ask two questions. First, once pitch count, times through the order and
+temperature are accounted for, do the pitches a starter has already thrown tell
+us anything more about his next pitch? Second, is what they reveal better
+described by a few discrete states (a hidden Markov model) or by a level that
+drifts continuously (a Kalman filter)? We use pitch-tracking data for starting
+pitchers from 2021 to 2025 and predict ten physical characteristics of each
+pitch from the earlier pitches of the same start. We do not model game outcomes
+or predict injuries.
 
-%%Second Section
-\section{Data} 
-Discuss the sources, reliability, and suitability of your data for the problems you are addressing.  The dataset should be large enough and rich enough to give reliable, meaningful, and nuanced answers to the questions and problems addressed in your project. Remember that test-train-validation splits for sequential and time-series data are trickier than for tabular data. Be clear about how you handled splitting data into test, training and validation sets, and how you ensured that there was no leakage between test and training set and no other similar data problems.  Be clear about how you handled missing data.  Justify your choices on all these things. 
+\section{Data}\label{sec:data}
+% Template guidance: sources, reliability, suitability; train/validation/test splits for
+% sequential data; how leakage was prevented; how missing data was handled; justify choices.
 
+\subsection{Sources and sample}
+We use MLB Statcast pitch data~\cite{baseballsavant} from \texttt{pybaseball}~\cite{pybaseball}
+for the 2021 to 2025 regular seasons (3{,}567{,}641 pitches), skipping the unusual 60-game 2020
+season. Every model observes ten measurements per pitch: velocity, spin rate and axis, release
+point and extension, movement, and plate location. Statcast also gives the count, outcome and an
+algorithmic pitch type, which we accept as given. Temperature and roof status come from the MLB
+Stats API~\cite{mlbstatsapi}.
 
-\begin{figure} %Put your images in a figure like this 
-\begin{center}
-    \includegraphics[width=\textwidth]{Myfig.pdf}
-\end{center}
-     \caption[Behavior near $1/\sqrt{5}$]{Plots should be high resolution (pdf, 300 dpi), uncluttered, a reasonable size, and easily readable and understandable.  All figures should have a complete caption that helps the reader make sense of the figure even if they haven't read the paper yet. Here is an example: The generalized aliasing decomposition (GAD) decomposes risk (in black) as the sum of three parts: aliasing (blue) which generally peaks at the  interpolation threshold (when the model complexity matches the number of training points) and decreases to zero as the model complexity increases; model insufficiency (red), which dominates when models are too simple, and is monotonically decreasing as models become more complex; and data insufficiency (green), which is usually zero to the left of the interpolation threshold but increases monotonically as model complexity increases.}
+A team's starter is whoever threw its first pitch. We drop pitch-clock automatic balls and
+strikes (not thrown pitches) and the 591 starts under 30 pitches (mostly openers and injury
+exits), and keep pitcher-seasons with at least 15 starts: 741 pitcher-seasons from 316
+pitchers, or 18{,}669 starts and 1{,}654{,}821 pitches. Each start is one sequence, averaging
+89 pitches.
 
-\label{fig:MeanSquaredError} % for automatic cross referencing
+\subsection{Standardization}
+Pitch types differ too much to compare raw (a slow fastball outpaces a fast slider), so each
+feature becomes a $z$-score against the pitcher's training-season mean and standard deviation
+for that pitch type. Pairs with fewer than 50 training pitches fall back to a league baseline
+(same hand and pitch type), then to one pooling both hands; pitches with no baseline are
+excluded. Almost all training pitches use their own pitcher's baseline, but 27\% of validation
+and 36\% of test pitches use a league one (mostly pitchers who debuted after 2023), so their
+$z$-scores are noisier.
+
+\subsection{Splits and leakage}
+We train on 2021 to 2023, validate on 2024 and test on 2025 (Table~\ref{tab:splits}), so each
+start lies in one split and models are always evaluated on later seasons. Everything estimated
+(baselines, temperature fill, PCA, fatigue regression, Kalman parameters) uses training data
+only; modeling choices are made on 2024, and 2025 is scored once. Two caveats: the 15-start
+rule uses future information, keeping durable pitchers and dropping those hurt or demoted
+early; and MLB's 2023 rule changes affect only part of training but all of validation and test.
+
+\begin{table}[ht]
+\centering
+\caption{Splits by season.}
+\label{tab:splits}
+\begin{tabular}{lcrrr}
+\hline
+Split & Seasons & Starts & Pitchers & Pitches \\
+\hline
+Train & 2021--2023 & 11{,}117 & 243 & 984{,}322 \\
+Validation & 2024 & 3{,}793 & 150 & 338{,}450 \\
+Test & 2025 & 3{,}759 & 148 & 332{,}049 \\
+\hline
+\end{tabular}
+\end{table}
+
+\subsection{Missing data and errors}
+99.6\% of pitches have all ten features. Rows are never dropped, so pitch counts stay correct:
+a missing feature is left out of that pitch's observation (exact marginalization for the
+Gaussian models), and the 1{,}981 pitches with no usable observation (pitchouts, intentional
+balls, unlabeled or without a baseline) advance the count but are not scored. We exclude 1{,}193
+isolated errors, mostly in spin, that lie over 10 standard deviations from both the pitcher's
+training mean and his same-type median in that start; the second condition keeps persistent
+real changes such as a new arm slot. Indoor games get the mean outdoor temperature
+(73.4$^\circ$F) and an indoor indicator.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics{velocity_by_pitch_count_train.pdf}
+\caption{Mean standardized velocity by pitch count, 2021 to 2023. Velocity rises during
+warm-up, then falls to about $-0.15$ standard deviations by pitch 70: the fatigue trend latent
+models must beat. The rise after pitch 90 is informative censoring, not recovery: struggling
+pitchers get pulled, so only those throwing well remain, and every model sees fewer bad
+stretches than really occur.}
+\label{fig:velocity}
 \end{figure}
 
 
 
 %% Third Section
-\section{Methods} 
-Your project should involve a thoughtful and original use of several of the machine learning methods and ideas we have learned in class and at least one idea or method we have not covered in class.  
+\section{Methods}
 
-In this section you should describe and justify your selection of models, your choices of methods, any feature engineering you did, and the ways and reasons you chose your hyperparameters or network architectures.   Your discussion should demonstrate a clear understanding of the principles involved and of the strengths and weaknesses of the models and methods used.  
+\subsection{Principal component analysis}\label{sec:pca}
+The ten $z$-scores are correlated, so we fit PCA on the 979{,}233 complete training pitches
+and apply it to later seasons. Because it runs on $z$-scores, each component measures departure
+from the pitcher's normal, the within-game change we want. Horizontal features (spin axis,
+release point, movement, location) point opposite ways for left- and right-handers, so their
+correlations cancel when pooled; we mirror left-handers by flipping their signs.
 
+Compression is modest (Figure~\ref{fig:pca}): the first component explains 18\% of the variance
+and seven are needed for 80\%. The first four read as (1) a softer pitch up and to the arm
+side, (2) release point, (3) ``stuff'' (velocity, ride, spin) and (4) spin rate
+(interpretations assisted by Claude). Since high-variance directions need not be the ones that
+drift within a start, the observation space is a hyperparameter chosen on 2024: all ten
+$z$-scores, eight (no plate location, which may reflect intent more than physical state), or
+the first $K = 2, \dots, 7$ components of either.
 
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{pca_loadings.png}
+\caption{Loadings of the first seven principal components with their share of variance. Red
+is above the pitcher's normal, blue below; starred features are mirrored for left-handers.
+Components 6 and 7 are mostly leftover variance.}
+\label{fig:pca}
+\end{figure}
+
+\subsection{Gaussian Hidden Markov Model}
+Our first method is a Gaussian Hidden Markov Model (HMM). We fit the model using a collection of observation sequences, where each sequence consists of all pitches thrown by a starting pitcher during a single game. Each game generally provides two observation sequences, one for each starting pitcher. A sequence ends when the pitcher is relieved. Each pitch observation consists of 10 standardized, z-scored features, with modifications for dominant hand as detailed in the section on PCA. The model uses these features to estimate underlying hidden states.
+
+Using a Gaussian Hidden Markov Model (HMM) requires the simplifying assumption that, conditional on the hidden state, the observed features jointly follow a multivariate normal distribution. We use a full covariance matrix during estimation to account for correlations between the observed features.
+
+We try to fit models with different numbers of hidden states: 1, 2, 3, 4, 6, and 8. We use a pitch count regression as a baseline, which produces results very similar to a hidden-state model with one component. This allows us to evaluate the effectiveness of using a Hidden Markov Model compared to a simpler approach of directly predicting the next pitch's qualities. This comparison is useful because it establishes that the additional complexity of HHM adds value to predictive power of the model beyond the relationship between pitch count and pitch characteristics.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics{hmm_states_by_count.pdf}
+\caption{Average predicted probability of each hidden state of the six-state Gaussian HMM at
+each pitch count, over 2024 validation starts. After the first few pitches the lines stay
+nearly flat through about pitch 90, so the states are not tracking fatigue. Past 100 pitches
+few starts remain, so the right edge is noisy.}
+\label{fig:hmm-states}
+\end{figure}
+
+We also fit an autoregressive HMM in two stages. Each pitch's residual from the pitch count regression is first regressed on the previous pitch's residual by least squares on training data, and a Gaussian HMM is then fit to what that regression leaves over. All states share the same previous-pitch weights, so a state changes only the level and the noise. With one state this is the previous-pitch regression alone.
+
+\subsection{Kalman filter}\label{sec:kalman}
+The continuous model treats the pitcher's form as a hidden level that drifts pitch by pitch.
+For pitch $k$, $z_k \in \mathbb{R}^d$ is the observation and $u_k$ the fatigue covariates
+(intercept, pitch count, second and third times through the order (TTO), temperature, indoor).
+The model (Vol.~3, Ch.~14) is
+\begin{align}
+x_k &= F x_{k-1} + w_k, & w_k &\sim \mathcal{N}(0, Q), \label{eq:state}\\
+z_k &= H x_k + D u_k + v_k, & v_k &\sim \mathcal{N}(0, R), \label{eq:obs}
+\end{align}
+with $x_1 \sim \mathcal{N}(0, P_0)$ and $H = I$. The fatigue term $D u_k$ is fit by least
+squares on training data and held fixed, so $x_k$ is how the pitcher is throwing relative to
+what pitch count and TTO predict. Setting $Q = P_0 = 0$ gives the fatigue-only baseline, so the
+log-likelihood gain over it, $\Delta\ell$, is what the hidden state adds.
+
+We fit a random walk ($F = I$) and a mean-reverting state ($F = \operatorname{diag}(\varphi)$,
+half-life $\log(1/2)/\log\varphi_j$ pitches). $Q$ and $P_0$ are diagonal and $R$ is full. One
+parameter set is shared by all pitchers, since standardization already removes each pitcher's
+level and scale.
+
+Each start is filtered pitch by pitch, recording $\ell_k = \log \mathcal{N}(\tilde{y}_k; 0,
+S_k)$, the log density of pitch $k$ given earlier pitches ($\tilde{y}_k$ the innovation, $S_k$
+its covariance). These sum to the start's exact log-likelihood, the same quantity the HMM's
+forward algorithm gives, so the models compare directly. Missing features are dropped from $H$
+and $R$ for that pitch. Parameters are fit by EM on all training starts, accelerated with
+SQUAREM~\cite{varadhan2008squarem}. On simulated data, $\sum_k \ell_k$ matches the direct
+Gaussian log density to $10^{-8}$ and EM recovers the true parameters; on real data it agrees
+with direct maximization (\texttt{scipy L-BFGS-B}, by Claude).
+
+We score each space and $F$ on 2024 by $\Delta\ell$ per pitch, with 95\% bootstrap intervals
+over whole starts, and check calibration with the normalized innovation squared (NIS), PIT
+histograms and innovation autocorrelation. The model is linear and Gaussian, so a sudden
+velocity drop is tracked over several pitches rather than as a jump, which an HMM can capture.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics{kalman_example_starts.pdf}
+\caption{Filtered velocity state ($\pm 2$ SD) for three training starts under the random-walk
+(left) and mean-reverting (right) models. Dots are pitches; the dashed line is the fatigue
+baseline $D u_k$. The filter tracks the sharp drop near pitch 80 (middle) within a few
+pitches.}
+\label{fig:kalman}
+\end{figure}
 
 %%Fourth Section
-\section{Results and Analysis} Clearly and succinctly describe your results. Give a thorough analysis and a thoughtful discussion of the conclusions that can be drawn.  Discuss the suitability and effectiveness of the different models and methods for the problems or questions treated.  
+\section{Results and Analysis} \subsection{Kalman filter}\label{sec:results-kalman}
+Validation chose all ten $z$-scores and $F = I$. On 2025 the filter beats the fatigue baseline
+by $\Delta\ell = 3.91$ nats per pitch (95\% interval 3.78 to 4.05; Table~\ref{tab:kalman}), so
+a drifting hidden level explains much variation that pitch count and TTO miss. The
+mean-reverting model's $\varphi_j$ are 0.95 to 0.99 and it scores within 0.02 nats of the
+random walk: within a start, a pitcher's deviation from his fatigue curve is nearly permanent.
 
+\begin{table}[htbp]
+\centering
+\caption{One-step-ahead log-likelihood per pitch (nats). $\Delta\ell$ is the gain over the
+baseline with a 95\% bootstrap interval. AR-HMM is the autoregressive HMM; random walk and
+mean-reverting are the two Kalman filters.}
+\label{tab:kalman}
+\begin{tabular}{lrrrr}
+\hline
+ & \multicolumn{2}{c}{2024 (validation)} & \multicolumn{2}{c}{2025 (test)} \\
+Model & $\ell$/pitch & $\Delta\ell$ & $\ell$/pitch & $\Delta\ell$ \\
+\hline
+Baseline & $-16.10$ & --- & $-17.10$ & --- \\
+HMM, 6 states & $-14.93$ & 1.17 (1.14, 1.21) & $-15.70$ & 1.40 (1.33, 1.46) \\
+AR-HMM, 8 st. & $-13.24$ & 2.86 (2.79, 2.93) & $-13.66$ & 3.44 (3.30, 3.57) \\
+Random walk & $-12.75$ & 3.34 (3.27, 3.42) & $-13.19$ & 3.91 (3.78, 4.05) \\
+Mean-reverting & $-12.77$ & 3.33 (3.26, 3.41) & $-13.21$ & 3.89 (3.76, 4.03) \\
+\hline
+\end{tabular}
+\end{table}
 
+The baseline's errors are strongly autocorrelated within a start (0.45 at lag one, 0.40 at
+lag ten), and the filter removes nearly all of it (0.06 at lag one; Figure~\ref{fig:acf}).
+Drift is largest for velocity ($\sqrt{Q} = 0.12$ SD per pitch) and horizontal release (0.11)
+and smallest for plate location (0.02), consistent with location reflecting intent. The filter
+is better calibrated than the baseline but still overconfident: NIS averages 1.27 times its
+expected value (1.68 for the baseline), partly because extreme pitches give heavy tails.
+
+Much of $\Delta\ell$ seems to be a per-start level rather than within-start drift. The initial
+spread $\sqrt{P_0}$ (0.3 to 0.8 SD) is about as large as 100 pitches of drift, and the jump
+from 2024 to 2025 comes from pitchers on their own 2021 to 2023 baselines ($\Delta\ell$ 3.62
+to 4.78; 2.59 to 2.34 on league baselines), who have moved away from their old averages. The
+filter thus both tracks within-game change and corrects stale baselines; a model with a fixed
+level per start ($Q = 0$) could separate the two.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics{kalman_acf_test.pdf}
+\caption{Within-start autocorrelation of standardized prediction errors on 2025, averaged over
+features. The baseline (gray) stays near 0.4; both Kalman filters remove nearly all of it.}
+\label{fig:acf}
+\end{figure}
+\subsection{Hidden Markov models}\label{sec:results-hmm}
+The HMMs are fit to the same residuals $z_k - D u_k$ as the Kalman filter and scored with the
+forward algorithm. Validation chose six states for the plain HMM ($\Delta\ell = 1.17$; eight
+gave 1.16), and the one-state model reproduces the baseline, as it should. On 2025 the
+six-state HMM beats the baseline by $\Delta\ell = 1.40$ nats per pitch (95\% interval 1.33 to
+1.46; Table~\ref{tab:kalman}). Five of its six states are highly persistent (probability 0.94
+to 0.97 of staying on the next pitch), cover 98\% of training pitches and differ mainly in
+horizontal and vertical release point; the sixth is rare, with lower velocity and spin. The
+states therefore describe where a pitcher is releasing the ball in a given start more than
+levels of fatigue.
+
+Conditioning on the previous pitch helps far more than adding states. The previous-pitch
+regression alone gains 2.54 on 2025, and the autoregressive HMM (eight states, chosen on 2024)
+gains 3.44 (3.30 to 3.57). Its states leave the point forecast unchanged and differ mainly in
+noise level, so they sharpen the predictive density rather than track a level.
+
+\subsection{Model comparison}\label{sec:results-compare}
+The models rank the same way on both seasons, and no two intervals overlap. Most of what is
+predictable about the next pitch is the pitcher's offset from his normal in that start, which
+can take any value, and each model estimates it differently. The plain HMM can only choose
+among a few fixed levels, so it rounds each start to the nearest release-point pattern. The
+autoregressive HMM uses the last pitch, which can take any value but is a single noisy
+observation. The Kalman filter combines all earlier pitches of the start into one running
+estimate, which is why it does best (Figure~\ref{fig:example}). The models agree on what
+matters: $\sqrt{P_0}$ is largest for the two release-point features, the same ones that
+separate the plain HMM's states.
+
+\begin{figure}[htbp]
+\centering
+% Placeholder until figures/example_start_2025.pdf is generated; then the real figure is used.
+\IfFileExists{../figures/example_start_2025.pdf}{\includegraphics{example_start_2025.pdf}}{%
+\IfFileExists{example_start_2025.pdf}{\includegraphics{example_start_2025.pdf}}{%
+\fbox{\parbox[c][1.5in][c]{0.8\textwidth}{\centering Figure not yet generated:\\
+\texttt{figures/example\_start\_2025.pdf}}}}}
+\caption{One-step-ahead velocity predictions for one 2025 test start, chosen at random among
+starts of at least 95 pitches. Dots are the actual pitches, in standard deviations from the
+pitcher's 2021 to 2023 norm. He threw about one standard deviation slow all game. The baseline
+and plain HMM barely respond, the autoregressive HMM follows the previous pitch and is jumpy,
+and the Kalman filter settles on the day's level within about ten pitches.}
+\label{fig:example}
+\end{figure}
 %%Fifth Section
-\section{Ethical Implications and Conclusions}
-Thoughtfully analyze the ethical implications of your research questions, the data you gathered, and the analysis that was performed.  Are there privacy or other implications from the collection or use of the data?  Could your results and methods be misused or misunderstood?  What can and should be done to prevent misuse and misunderstanding?  Could your algorithms and methods result in a destructive self-fulfilling feedback loop?  How could that be prevented or controlled?  What other ethical implications does your work have?  
+\section{Ethical Implications}
+We do not have true labels for fatigue states to evaluate the overall accuracy of a pitcher. Furthermore, we do not have a full record of what a starting pitcher would have thrown or how fatigued they would have been, as the decision of when to pull a pitcher is made by managers. Since sequence length is endogenous, we should be wary of bias.
 
+A second issue is that, while we have shown that the incorporation of hidden states leads to more accurate predictions of the next pitch, there is insufficient evidence that the true underlying states represent fatigue. Although we have found elements implying a correlation (hence the label), it is also difficult to classify the fatigue levels of each predicted state. For example, increasing from 2 to 6 components in the Gaussian HMM increased predictive power. However, interpreting 6 levels with consistent probability distributions across throws is more difficult.
+
+This is an important distinction. Although we emphasize fatigue as a likely hidden state, the importance lies in the predicted hidden states' ability to increase pitch prediction accuracy. If this interpretation is incorrect and managers begin substituting pitchers based on what they believe to be a player's level of fatigue, suboptimal pitcher substitutions due to misclassified labels could negatively affect team performance.
 
 %% Sixth section
 \section{Conclusion} 
-Describe the final conclusions that you draw from your computations, results, and analysis. 
+We set out to see whether a starting pitcher's condition during a game can be
+tracked from his pitches, and whether that condition is better modeled with
+discrete states or a continuous one. Both kinds of model beat a baseline that
+only uses pitch count, times through the order and temperature, so the pitches
+already thrown do tell us something about the next one. The continuous model
+was clearly better. On the 2025 test season the Gaussian HMM improved on the
+baseline by 1.40 nats per pitch, an HMM that also uses the previous pitch
+improved by 3.44, and the Kalman filter improved by 3.91, the same order we saw
+on 2024. The HMM's states mostly described where a pitcher was releasing the
+ball that day, not levels of fatigue, which suggests that a pitcher's form is a
+  level that drifts and not a small set of modes. Our results have two main
+limits: pitchers change from season to season, so part of what the models
+recover is a new season's baseline and not fatigue, and managers remove
+pitchers who are struggling, so late-game pitches come only from pitchers who
+were still throwing well.
 
 
 
